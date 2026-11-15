@@ -17,8 +17,8 @@ module object_display #(
     output VGA_CLK;
 
     reg [PIXEL_ADDR_WIDTH-1:0] XC, YC;
-    reg write;
-    wire color;
+    wire write;
+    wire [8:0] color;
 
     assign color = {9{1'b1}};
 
@@ -37,11 +37,12 @@ module object_display #(
     assign dist2 = dx2 + dy2;
     assign inside_circle = (dist2 <= (r * r));
 
+    assign write = inside_circle && (px < 640) && (py < 480);
+
     always @(posedge CLOCK_50 or negedge resetn) begin
         if (!resetn) begin
             XC <= 0;
             YC <= 0;
-            write <= 1'b0;
         end else begin
             if (XC == (2*r)) begin
                 XC <= 0;
@@ -53,9 +54,6 @@ module object_display #(
                 XC <= XC + 1'b1;
             end
 
-            write <= inside_circle &&
-                    (px < 640) &&
-                    (py < 480);
         end
     end
 
