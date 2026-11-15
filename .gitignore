@@ -1,0 +1,60 @@
+# ---- Quartus build outputs ----
+db/
+incremental_db/
+output_files/
+simulation/
+hps_isw_handoff/
+
+# ---- Quartus-generated project files (auto-rebuilt) ----
+# workspace state (window layout etc)
+*.qws
+# backup files Quartus creates automatically
+*.bak
+# report files -- generated each compile
+*.rpt
+*.summary
+*.smsg
+*.pin
+# bitstream
+*.sof
+*.pof
+*.jdi
+*.jditmp
+*.sld
+*.bak
+*.cdf
+*.done
+*.tmp
+
+# Questa/ModelSim simulation artifacts
+**/work/
+**/rtl_work/
+**/*.vcd
+**/.qsys_edit/
+transcript
+vsim.wlf
+*.wlf
+modelsim.ini
+
+**/synthesis/
+*.sopcinfo
+*.bsf
+*.spd
+*_bb.v
+*_inst.v
+*_inst.vhd
+*_generation.rpt
+*_generation_previous.rpt
+*.dtb
+*.dtbo
+*.dts
+
+
+# QuartusS pin-fitter dumps
+c5_pin_model_dump.txt
+
+# editor backup files
+*~
+
+# python
+**/.venv/
