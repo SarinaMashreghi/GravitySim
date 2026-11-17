@@ -1,23 +1,28 @@
 // fixed point multiplication
+// x, y and mult share the same Q format: full product is computed first, then
+// shifted back by FRAC_BITS and truncated to PRODUCT_WIDTH.
 module fixed_mult #(
-    parameter DATA_WIDTH  = 32,
-    parameter FRAC_BITS  = 16,
-    parameter PRODUCT_WIDTH = 2 * DATA_WIDTH
+    parameter DATA_WIDTH  = 40,
+    parameter FRAC_BITS  = 28,
+    parameter PRODUCT_WIDTH = DATA_WIDTH
 )(x, y, mult);
     input wire signed [DATA_WIDTH-1:0] x;
     input wire signed [DATA_WIDTH-1:0] y;
 
     output wire signed [PRODUCT_WIDTH-1:0] mult;
 
-    assign mult = (x*y) >>> FRAC_BITS;
-    
+    // keep the full-width product so the shift happens before truncation
+    wire signed [2*DATA_WIDTH-1:0] full = x * y;
+
+    assign mult = full >>> FRAC_BITS;
+
 endmodule
 
 
 // read inverse lut instead - read from ROM
 module inverse_distance_lut #(
     parameter ADDR_WIDTH = 10,
-    parameter DATA_WIDTH = 32,
+    parameter DATA_WIDTH = 40,
     parameter INIT_FILE = "inverse_distance.hex"
 )(clk, enable, addr, value, valid);
 

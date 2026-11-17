@@ -1,13 +1,22 @@
 // Force processing unit: compute acceleration due to gravity between object i and j.
 // a = G * m_j * (dx, dy) / (r^2 + eps)^(3/2)
+//
+// Number formats:
+//   xi, yi, xj, yj, mj, ax, ay : Q11.28 (DATA_WIDTH = 40)
+//   r2_px                      : integer pixels^2 (used only for the LUT address)
+//   inv_r3 (LUT contents)      : unsigned, real value * 2^LUT_SHIFT
+// LUT entry k holds 1 / (k * 2^R2_SHIFT + EPSILON)^(3/2) * 2^LUT_SHIFT
 module force_pe #(
-    parameter DATA_WIDTH = 32,
-    parameter FRAC_BITS = 16,
+    parameter DATA_WIDTH = 40,
+    parameter FRAC_BITS = 28,
     parameter ADDR_WIDTH = 10,
     parameter ACC_WIDTH = 48,
-    parameter EPSILON = 131072, // 2.0 pixels in Q16.16 (2 << 16)
-    parameter G = 1310,         // 0.02 in Q16.16, good starting point for VGA-space tuning
-    parameter [2*DATA_WIDTH-1:0] R2_MAX = 64'd640000 //  640^2+480^2
+    parameter EPSILON = 4, // softening factor
+    parameter G = 5368709, // 0.02 in Q11.28
+    parameter R2_MAX = 640000, // 640^2 + 480^2
+    parameter R2_SHIFT = 10,  // LUT step in px^2: addr = r2_px >> R2_SHIFT
+    parameter LUT_SHIFT = 40, // LUT values scaled by 2^LUT_SHIFT
+    parameter LUT_FILE = "inverse_distance.hex"
 )(
     clk,
     resetn,
@@ -27,25 +36,32 @@ module force_pe #(
     output wire signed [ACC_WIDTH-1:0] ax, ay;
     output wire valid_out;
 
-    wire signed [DATA_WIDTH-1:0] delta_x = xi - xj;
-    wire signed [DATA_WIDTH-1:0] delta_y = yi - yj;
+    localparam R2_PX_W = 2*DATA_WIDTH - 2*FRAC_BITS; // integer bits of r2
+    localparam [ADDR_WIDTH-1:0] ADDR_MAX = {ADDR_WIDTH{1'b1}};
+    localparam signed [DATA_WIDTH-1:0] G_FP = G;         // sized copy so the port gets all DATA_WIDTH bits
 
-    // raw squared distance
+    wire signed [DATA_WIDTH-1:0] delta_x = xj - xi;
+    wire signed [DATA_WIDTH-1:0] delta_y = yj - yi;
+
+    // raw squared distance: Q22.56
     wire [2*DATA_WIDTH-1:0] r2 = (delta_x * delta_x) + (delta_y * delta_y);
 
-    wire [2*DATA_WIDTH-1:0] r2_clamped;
+    wire [R2_PX_W-1:0] r2_px = r2[2*DATA_WIDTH-1:2*FRAC_BITS]; // int part to be used for LUT lookup
+
+    wire [R2_PX_W-1:0] r2_clamped;
+    wire [R2_PX_W-1:0] r2_idx;
     wire [ADDR_WIDTH-1:0] r2_addr;
     wire signed [DATA_WIDTH-1:0] inv_r3;
 
-    // address = normalized r2 in [0, 2^ADDR_WIDTH-1]
-    // LUT stores inv_r3 = 1 / (r^2 + epsilon)^(3/2) in Q16.16
-    assign r2_clamped = (r2 > R2_MAX) ? R2_MAX : r2;
-    assign r2_addr = (r2_clamped * ((1 << ADDR_WIDTH) - 1)) / R2_MAX;
+    // address = r2 >> R2_SHIFT, clamped to the LUT size
+    assign r2_clamped = (r2_px > R2_MAX) ? R2_MAX : r2_px;
+    assign r2_idx = r2_clamped >> R2_SHIFT;
+    assign r2_addr = (r2_idx > ADDR_MAX) ? ADDR_MAX : r2_idx[ADDR_WIDTH-1:0];
 
     inverse_distance_lut #(
         .ADDR_WIDTH(ADDR_WIDTH),
         .DATA_WIDTH(DATA_WIDTH),
-        .INIT_FILE("inverse_distance.hex")
+        .INIT_FILE(LUT_FILE)
     ) dist_lut (
         .clk(clk),
         .enable(valid_in),
@@ -54,39 +70,50 @@ module force_pe #(
         .valid(valid_out)
     );
 
-    // multiply G * mj in Q16.16, then multiply by inv_r3 and the direction term
-    wire signed [ACC_WIDTH-1:0] g_mj;
-    wire signed [ACC_WIDTH-1:0] dx_term;
-    wire signed [ACC_WIDTH-1:0] dy_term;
-    wire signed [ACC_WIDTH-1:0] ax_acc;
-    wire signed [ACC_WIDTH-1:0] ay_acc;
+    // the LUT has 1 cycle latency: delay the other operands to line up with inv_r3
+    reg signed [DATA_WIDTH-1:0] delta_x_d, delta_y_d, mj_d;
+    always @(posedge clk) begin
+        if (valid_in) begin
+            delta_x_d <= delta_x;
+            delta_y_d <= delta_y;
+            mj_d <= mj;
+        end
+    end
+
+    // multiply G * mj in Q11.28, then multiply by inv_r3 and the direction term
+    wire signed [DATA_WIDTH-1:0] g_mj;
+    wire signed [DATA_WIDTH-1:0] dx_term;
+    wire signed [DATA_WIDTH-1:0] dy_term;
+    wire signed [DATA_WIDTH-1:0] ax_acc;
+    wire signed [DATA_WIDTH-1:0] ay_acc;
 
     fixed_mult #(
         .DATA_WIDTH(DATA_WIDTH),
         .FRAC_BITS(FRAC_BITS),
-        .PRODUCT_WIDTH(2*DATA_WIDTH)
+        .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_g_mj (
-        .x(mj),
-        .y(G),
+        .x(mj_d),
+        .y(G_FP),
         .mult(g_mj)
     );
 
+    // inv_r3 is scaled by 2^LUT_SHIFT, so shift by LUT_SHIFT to land back in Q11.28
     fixed_mult #(
         .DATA_WIDTH(DATA_WIDTH),
-        .FRAC_BITS(FRAC_BITS),
-        .PRODUCT_WIDTH(2*DATA_WIDTH)
+        .FRAC_BITS(LUT_SHIFT),
+        .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_dx (
-        .x(delta_x),
+        .x(delta_x_d),
         .y(inv_r3),
         .mult(dx_term)
     );
 
     fixed_mult #(
         .DATA_WIDTH(DATA_WIDTH),
-        .FRAC_BITS(FRAC_BITS),
-        .PRODUCT_WIDTH(2*DATA_WIDTH)
+        .FRAC_BITS(LUT_SHIFT),
+        .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_dy (
-        .x(delta_y),
+        .x(delta_y_d),
         .y(inv_r3),
         .mult(dy_term)
     );
@@ -94,7 +121,7 @@ module force_pe #(
     fixed_mult #(
         .DATA_WIDTH(DATA_WIDTH),
         .FRAC_BITS(FRAC_BITS),
-        .PRODUCT_WIDTH(2*DATA_WIDTH)
+        .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_ax (
         .x(g_mj),
         .y(dx_term),
@@ -104,7 +131,7 @@ module force_pe #(
     fixed_mult #(
         .DATA_WIDTH(DATA_WIDTH),
         .FRAC_BITS(FRAC_BITS),
-        .PRODUCT_WIDTH(2*DATA_WIDTH)
+        .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_ay (
         .x(g_mj),
         .y(dy_term),

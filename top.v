@@ -11,33 +11,64 @@ module top (CLOCK_50, VGA_R, VGA_G, VGA_B, KEY, LEDR,
     output wire        VGA_CLK;
     output wire        VGA_BLANK_N;
     output wire        VGA_SYNC_N;
-    output wire [9:10] LEDR;
+    output wire [9:0]  LEDR;
 
-    // The VGA resolution, which can be set to "640x480", "320x240", or "160x120"
     parameter RESOLUTION = "640x480";
-    parameter COLOR_DEPTH = 9; // Can be set to 9, 6, or 3
-    // VGA x bitwidth
-    parameter n = (RESOLUTION == "640x480") ? 10 : ((RESOLUTION == "320x240") ? 9 : 8);
-    wire [9:0] x = 10'd320;
-    wire [9:0] y = 10'd240;
-    wire [9:0] r = 10'd10;
+    parameter COLOR_DEPTH = 9; 
 
-    assign LEDR = {9'b0, 1'b1};
+    localparam N = 8;
+    localparam W = 10;
+    localparam NUM_CONFIGS = 10;
 
-    object_display U1 (
+    // load the computed initial configurations from 
+    reg [N*W-1:0] x_rom [0:NUM_CONFIGS-1], y_rom [0:NUM_CONFIGS-1], r_rom [0:NUM_CONFIGS-1];
+    reg [N*COLOR_DEPTH-1:0] c_rom [0:NUM_CONFIGS-1];
+    initial begin
+        $readmemh("x.hex", x_rom);  
+        $readmemh("y.hex", y_rom);
+        $readmemh("r.hex", r_rom);  
+        $readmemh("color.hex", c_rom);
+    end
+
+    // KEY[1]: next config
+    reg [3:0] cfg;
+    reg held;
+    always @(posedge CLOCK_50) begin
+        if (~KEY[0]) begin
+            cfg <= 0; held <= 0;
+        end else if (~KEY[1] && !held) begin
+            held <= 1;
+            cfg <= (cfg == NUM_CONFIGS-1) ? 4'd0 : cfg + 1'b1;
+        end else if (KEY[1])
+            held <= 0;
+    end
+
+    wire [N*W-1:0] x = x_rom[cfg];
+    wire [N*W-1:0] y = y_rom[cfg];
+    wire [N*W-1:0] r = r_rom[cfg];
+    wire [N*9-1:0] color = c_rom[cfg];
+
+    // ~60 Hz pulse for display
+    reg [19:0] tick_cnt;
+    wire tick = (tick_cnt == 20'd833_332); // 50e6 / 60
+    always @(posedge CLOCK_50) begin
+        if (~KEY[0])
+            tick_cnt <= 20'd0;
+        else
+            tick_cnt <= tick ? 20'd0 : tick_cnt + 1'b1;
+    end
+
+    assign LEDR = {6'b0, cfg};
+
+    object_display_multi #(.N(N), .W(W)) U1 (
         .CLOCK_50(CLOCK_50),
-        .VGA_R(VGA_R),
-        .VGA_G(VGA_G),
-        .VGA_B(VGA_B),
-        .VGA_HS(VGA_HS),
-        .VGA_VS(VGA_VS),
-        .VGA_BLANK_N(VGA_BLANK_N),
-        .VGA_SYNC_N(VGA_SYNC_N),
-        .VGA_CLK(VGA_CLK),
         .resetn(KEY[0]),
-        .x(x),
-        .y(y),
-        .r(r)
+        .update(tick),
+        .x(x), .y(y), .r(r), .color(color),
+        .VGA_R(VGA_R), .VGA_G(VGA_G), .VGA_B(VGA_B),
+        .VGA_HS(VGA_HS), .VGA_VS(VGA_VS),
+        .VGA_BLANK_N(VGA_BLANK_N), .VGA_SYNC_N(VGA_SYNC_N),
+        .VGA_CLK(VGA_CLK)
     );
 
 endmodule
