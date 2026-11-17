@@ -17,6 +17,7 @@ module testbench ( );
     wire valid_out;
 
     real x_next_r, y_next_r, vx_next_r, vy_next_r;
+    
     always @(*) begin
         x_next_r = $itor(x_next) / 2.0**FRAC;
         y_next_r = $itor(y_next) / 2.0**FRAC;
@@ -40,11 +41,18 @@ module testbench ( );
 	initial begin
         enable <= 0; x <= 0; y <= 0; vx <= 0; vy <= 0; ax <= 0; ay <= 0;
         #10 enable <= 1;
-            x <= 10.0 * 2.0**FRAC;  vx <= 0.5 * 2.0**FRAC;  ax <= 1.0 * 2.0**FRAC;
-            y <= 0;                 vy <= 0;                ay <= -1.0 * 2.0**FRAC;
+            x <= 10.0 * 2.0**FRAC;  
+            vx <= 0.5 * 2.0**FRAC;  
+            ax <= 1.0 * 2.0**FRAC;
+            y <= 0;                 
+            vy <= 0;               
+            ay <= -1.0 * 2.0**FRAC;
         #10 x <= 100.0 * 2.0**FRAC; vx <= -2.0 * 2.0**FRAC; ax <= -50.0 * 2.0**FRAC;
+        
         #10 enable <= 0;
-            x <= 0; vx <= 0; ax <= 0;
+            x <= 0; 
+            vx <= 0; 
+            ax <= 0;
 	end // initial
 
     always @(posedge CLOCK_50)

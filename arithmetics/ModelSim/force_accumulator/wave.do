@@ -6,6 +6,7 @@ add wave -noupdate -label clear -radix binary /testbench/clear
 add wave -noupdate -label enable -radix binary /testbench/enable
 add wave -noupdate -divider real
 add wave -noupdate -label ax_in_r /testbench/ax_in_r
+add wave -noupdate -label ay_in_r /testbench/ay_in_r
 add wave -noupdate -label ax_sum_r /testbench/ax_sum_r
 add wave -noupdate -label ay_sum_r /testbench/ay_sum_r
 TreeUpdate [SetDefaultTree]

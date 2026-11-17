@@ -11,9 +11,10 @@ module testbench ( );
     reg  signed [47:0] ax_in, ay_in;
     wire signed [47:0] ax_sum, ay_sum;
 
-    real ax_in_r, ax_sum_r, ay_sum_r;
+    real ax_in_r, ay_in_r, ax_sum_r, ay_sum_r;
     always @(*) begin
         ax_in_r = $itor(ax_in) / 2.0**FRAC;
+        ay_in_r = $itor(ay_in) / 2.0**FRAC;
         ax_sum_r = $itor(ax_sum) / 2.0**FRAC;
         ay_sum_r = $itor(ay_sum) / 2.0**FRAC;
     end
@@ -33,18 +34,29 @@ module testbench ( );
 
 	initial begin
         clear <= 0; enable <= 0; ax_in <= 0; ay_in <= 0;
-        #10 enable <= 1; ax_in <= 1.0 * 2.0**FRAC;  ay_in <= -1.0 * 2.0**FRAC;  // +1
-        #10              ax_in <= 2.0 * 2.0**FRAC;  ay_in <= -2.0 * 2.0**FRAC;  // +2
-        #10 enable <= 0; ax_in <= 100.0 * 2.0**FRAC;                          // ignored
-        #10 enable <= 1; ax_in <= -0.5 * 2.0**FRAC; ay_in <= 0.5 * 2.0**FRAC;   // -0.5
+        #10 enable <= 1; 
+        ax_in <= 1.0 * 2.0**FRAC;  
+        ay_in <= -1.0 * 2.0**FRAC;  // +1
+
+        #10              
+        ax_in <= 2.0 * 2.0**FRAC;  
+        ay_in <= -2.0 * 2.0**FRAC;  // +2
+        
+        #10 enable <= 0; 
+        ax_in <= 100.0 * 2.0**FRAC;                          // ignored
+        
+        #10 enable <= 1; 
+        ax_in <= -0.5 * 2.0**FRAC; 
+        ay_in <= 0.5 * 2.0**FRAC;   // -0.5
+        
         #10 enable <= 0;
         #20 clear <= 1;                                                       // back to 0
         #10 clear <= 0;
 	end // initial
 
     always @(posedge CLOCK_50)
-        #1 $display("%0d ns: enable=%b clear=%b ax_in=%f -> ax_sum=%f ay_sum=%f",
-                 $time, enable, clear, ax_in_r, ax_sum_r, ay_sum_r);
+        #1 $display("%0d ns: enable=%b clear=%b ax_in=%f ay_in=%f -> ax_sum=%f ay_sum=%f",
+                 $time, enable, clear, ax_in_r, ay_in_r, ax_sum_r, ay_sum_r);
 
 	force_accumulator U1 (.clk(CLOCK_50), .resetn(resetn), .clear(clear), .enable(enable),
                           .ax_in(ax_in), .ay_in(ay_in), .ax_sum(ax_sum), .ay_sum(ay_sum));
