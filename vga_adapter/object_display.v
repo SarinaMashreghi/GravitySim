@@ -105,13 +105,20 @@ module object_display_multi #(
     reg [W:0] XC, YC;
 
     localparam IW = (N > 1) ? $clog2(N) : 1; // index width for object counter
-    localparam IDLE = 2'd0, ERASE = 2'd1, DRAW = 2'd2;
+    localparam IDLE = 3'd0, ERASE_TAIL = 3'd1, ERASE = 3'd2, DRAW_TRAIL = 3'd3, DRAW = 3'd4;
+    localparam BITS_TRAIL = 5;
+    localparam LEN_TRAIL = 32;
 
-    reg [1:0] state;
+    reg [2:0] state; // IDLE -> ERASE TAIL -> ERASE -> DRAW TRAIL -> DRAW
     reg [IW-1:0] obj; // object counter
-    reg [N*W-1:0] cur_x, cur_y, cur_r; // snapshot for this frame
+    reg [N*W-1:0] cur_x, cur_y, cur_r; // screenshot for this frame
     reg [N*COLOR_W-1:0] cur_color;
-    reg [N*W-1:0] old_x, old_y, old_r; // last frame values for erasing 
+    reg [N*W-1:0] old_x, old_y, old_r; // previous frame values for erasing 
+    reg [N*W-1:0] trail_x [0:LEN_TRAIL-1];
+    reg [N*W-1:0] trail_y [0:LEN_TRAIL-1];
+    reg [BITS_TRAIL-1:0] oldslots;// for deleting the oldest one stored in trail x and y once per cycle
+    //should add 1 and then round from 31 to 0 and add new old point to recorded slots
+    reg [BITS_TRAIL-1:0] drawslots; // draws the trail points stored in the slots
 
     wire erasing = (state == ERASE);
     
@@ -119,8 +126,11 @@ module object_display_multi #(
     wire [W-1:0] sx = erasing ? old_x[obj*W +: W] : cur_x[obj*W +: W];
     wire [W-1:0] sy = erasing ? old_y[obj*W +: W] : cur_y[obj*W +: W];
     wire [W-1:0] sr = erasing ? old_r[obj*W +: W] : cur_r[obj*W +: W];
-    wire [COLOR_W-1:0] sc = erasing ? {COLOR_W{1'b0}} : cur_color[obj*COLOR_W +: COLOR_W]; // set color to black in erasing mode
-
+    //wire [COLOR_W-1:0] sc = erasing ? {COLOR_W{1'b0}} : cur_color[obj*COLOR_W +: COLOR_W]; // set color to black in erasing mode
+    wire center = (XC == sr && YC == sr);
+    wire [COLOR_W-1:0] sc = (erasing && !center) ? {COLOR_W{1'b0}} : cur_color[obj*COLOR_W +: COLOR_W]; // mux !
+    //now this should leave a trail as the center stays behind because of not center
+    // NOTE : If running into problems, maybe delete the !center condition and see how it goes?
 
     wire signed [W+1:0] dx = $signed({1'b0, XC}) - $signed({2'b0, sr}); // convert unsigned to positive signed
     wire signed [W+1:0] dy = $signed({1'b0, YC}) - $signed({2'b0, sr});
@@ -146,6 +156,8 @@ module object_display_multi #(
             old_x <= 0; 
             old_y <= 0; 
             old_r <= 0;
+            oldslots <= 0;
+            drawslots <= 0;
         end else begin
             case (state)
                 IDLE:
@@ -157,10 +169,37 @@ module object_display_multi #(
                         cur_y <= y;
                         cur_r <= r;
                         cur_color <= color;
-                        state <= ERASE;
+                        state <= ERASE_TAIL;
                         obj <= 0;
                     end
-                default: begin // ERASE or DRAW: scan box of current body
+
+                ERASE_TAIL: begin
+                    if (obj == N-1) begin //Ring Buffer wrap around over here
+                        trail_x[oldslots] <= cur_x;
+                        trail_y[oldslots] <= cur_y;
+                        oldslots <= oldslots + 1'b1;
+                        obj <= 0;
+                        state <= ERASE;
+                    end else begin
+                        obj <= obj + 1'b1;
+                    end
+                end
+
+                DRAW_TRAIL: begin
+                    if (obj == N-1) begin 
+                        obj <= 0;
+                        if (drawslots == LEN_TRAIL - 1) begin
+                            drawslots <= 0;
+                            state <= DRAW;
+                        end else begin
+                            drawslots <= drawslots + 1'b1;
+                        end
+                    end else begin
+                        obj <= obj + 1'b1;
+                    end
+                end
+
+                default: begin 
                     if (XC != 2*sr) 
                         XC <= XC + 1'b1;
                     else begin
@@ -173,7 +212,8 @@ module object_display_multi #(
                                 obj <= obj + 1'b1;
                             else begin
                                 obj <= 0;
-                                state <= erasing ? DRAW : IDLE;
+                                drawslots <= 0;
+                                state <= erasing ? DRAW_TRAIL : IDLE;
                             end
                         end
                     end
@@ -182,13 +222,25 @@ module object_display_multi #(
         end
     end
 
+    wire is_trail = (state == ERASE_TAIL) || (state == DRAW_TRAIL);
+    wire [BITS_TRAIL-1:0] slot = (state == ERASE_TAIL) ? oldslots : drawslots; 
+    wire [W-1:0] tx = trail_x[slot][obj*W +: W];
+    wire [W-1:0] ty = trail_y[slot][obj*W +: W];
+    wire trail_onscreen = (tx < COLS) && (ty < ROWS);
+    //This above is selecting Trail pixel, 1 pixel per object
+    //This below is the final MUX I am putting after all these wires above to show what goes into the VGA adapter
+    wire [W-1:0] vga_x = is_trail ? tx : px[W-1:0];
+    wire [W-1:0] vga_y = is_trail ? ty : py[W-1:0];
+    wire [COLOR_W-1:0] vga_color = (state == ERASE_TAIL) ? {COLOR_W{1'b0}} : sc;
+    wire vga_write = is_trail ? trail_onscreen : write;
+
     vga_adapter #(.BACKGROUND_IMAGE("UNUSED")) VGA (
         .resetn(resetn),
         .clock(CLOCK_50),
-        .color(sc),
-        .x(px[9:0]),
-        .y(py[8:0]),
-        .write(write),
+        .color(vga_color),
+        .x(vga_x[9:0]),
+        .y(vga_y[8:0]),
+        .write(vga_write),
         .VGA_R(VGA_R),
         .VGA_G(VGA_G),
         .VGA_B(VGA_B),
