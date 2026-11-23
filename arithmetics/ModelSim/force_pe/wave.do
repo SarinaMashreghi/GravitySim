@@ -8,7 +8,7 @@ add wave -noupdate -label dx /testbench/dx
 add wave -noupdate -label dy /testbench/dy
 add wave -noupdate -divider force_pe
 add wave -noupdate -label r2_px -radix unsigned /testbench/U1/r2_px
-add wave -noupdate -label r2_addr -radix unsigned /testbench/U1/r2_addr
+add wave -noupdate -label addr -radix unsigned /testbench/U1/addr
 add wave -noupdate -label inv_r3 -radix unsigned /testbench/U1/inv_r3
 add wave -noupdate -divider real
 add wave -noupdate -label ax_r /testbench/ax_r

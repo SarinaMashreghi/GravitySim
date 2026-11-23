@@ -1,21 +1,16 @@
 // Force processing unit: compute acceleration due to gravity between object i and j.
-// a = G * m_j * (dx, dy) / (r^2 + eps)^(3/2)
-//
-// Number formats:
-//   xi, yi, xj, yj, mj, ax, ay : Q11.28 (DATA_WIDTH = 40)
-//   r2_px                      : integer pixels^2 (used only for the LUT address)
-//   inv_r3 (LUT contents)      : unsigned, real value * 2^LUT_SHIFT
-// LUT entry k holds 1 / (k * 2^R2_SHIFT + EPSILON)^(3/2) * 2^LUT_SHIFT
+// a = g_mj * (dx, dy) / (r^2 + eps)^(3/2),  g_mj = G * m_j (pre-multiplied)
+// LATENCY = 2 cycles from valid_in to valid_out
 module force_pe #(
     parameter DATA_WIDTH = 40,
     parameter FRAC_BITS = 28,
     parameter ADDR_WIDTH = 10,
     parameter ACC_WIDTH = 48,
-    parameter EPSILON = 4, // softening factor
-    parameter G = 5368709, // 0.02 in Q11.28
+    parameter EPSILON = 4, // softening factor (px^2), baked into the LUT: must match sw/gen_lut.py
     parameter R2_MAX = 640000, // 640^2 + 480^2
-    parameter R2_SHIFT = 10,  // LUT step in px^2: addr = r2_px >> R2_SHIFT
     parameter LUT_SHIFT = 40, // LUT values scaled by 2^LUT_SHIFT
+    parameter EXP_MIN = 4,    // lowest octave of r2 the LUT resolves, must match sw/gen_lut.py (EXP_MIN)
+    parameter MANT_BITS = 6,  // mantissa bits per octave, must match sw/gen_lut.py (MANT_BITS)
     parameter LUT_FILE = "inverse_distance.hex"
 )(
     clk,
@@ -25,20 +20,21 @@ module force_pe #(
     yi,
     xj,
     yj,
-    mj,
+    g_mj,
     ax,
     ay,
     valid_out
 );
 
     input wire clk, resetn, valid_in;
-    input wire signed [DATA_WIDTH-1:0] xi, yi, xj, yj, mj;
+    input wire signed [DATA_WIDTH-1:0] xi, yi, xj, yj, g_mj;
     output wire signed [ACC_WIDTH-1:0] ax, ay;
     output wire valid_out;
 
-    localparam R2_PX_W = 2*DATA_WIDTH - 2*FRAC_BITS; // integer bits of r2
-    localparam [ADDR_WIDTH-1:0] ADDR_MAX = {ADDR_WIDTH{1'b1}};
-    localparam signed [DATA_WIDTH-1:0] G_FP = G;         // sized copy so the port gets all DATA_WIDTH bits
+    localparam R2_PX_W = 2*DATA_WIDTH - 2*FRAC_BITS;        // integer bits of r2
+    localparam E_W = $clog2(R2_PX_W);                       // width of the leading-one position
+    localparam EXP_W = ADDR_WIDTH - MANT_BITS;              // address bits used for the octave
+    localparam EXP_MAX = EXP_MIN + (1 << EXP_W) - 1;        // highest octave in the LUT
 
     wire signed [DATA_WIDTH-1:0] delta_x = xj - xi;
     wire signed [DATA_WIDTH-1:0] delta_y = yj - yi;
@@ -49,14 +45,29 @@ module force_pe #(
     wire [R2_PX_W-1:0] r2_px = r2[2*DATA_WIDTH-1:2*FRAC_BITS]; // int part to be used for LUT lookup
 
     wire [R2_PX_W-1:0] r2_clamped;
-    wire [R2_PX_W-1:0] r2_idx;
-    wire [ADDR_WIDTH-1:0] r2_addr;
     wire signed [DATA_WIDTH-1:0] inv_r3;
 
-    // address = r2 >> R2_SHIFT, clamped to the LUT size
     assign r2_clamped = (r2_px > R2_MAX) ? R2_MAX : r2_px;
-    assign r2_idx = r2_clamped >> R2_SHIFT;
-    assign r2_addr = (r2_idx > ADDR_MAX) ? ADDR_MAX : r2_idx[ADDR_WIDTH-1:0];
+
+    // log-spaced LUT index: {octave, mantissa}
+    reg [E_W-1:0] e; // position of the leading 1 in r2_clamped
+    integer k;
+    always @(*) begin
+        e = 0;
+        for (k = 0; k < R2_PX_W; k = k + 1)
+            if (r2_clamped[k]) e = k;
+    end
+
+    wire [R2_PX_W-1:0] norm = r2_clamped << ((R2_PX_W-1) - e);  // normalize: leading 1 moves to the top bit
+    wire [MANT_BITS-1:0] m = norm[R2_PX_W-2 -: MANT_BITS];      // mantissa bits right after the leading 1
+    wire [E_W-1:0] e_off = e - EXP_MIN;                         // e = EXP_MIN..EXP_MAX -> 0..2^EXP_W-1
+
+    // below the first octave -> entry 0, above the last -> last entry
+    wire [ADDR_WIDTH-1:0] addr = (e < EXP_MIN) ? {ADDR_WIDTH{1'b0}} :
+                                 (e > EXP_MAX) ? {ADDR_WIDTH{1'b1}} :
+                                 {e_off[EXP_W-1:0], m};
+
+    wire lut_valid;
 
     inverse_distance_lut #(
         .ADDR_WIDTH(ADDR_WIDTH),
@@ -65,37 +76,37 @@ module force_pe #(
     ) dist_lut (
         .clk(clk),
         .enable(valid_in),
-        .addr(r2_addr),
+        .addr(addr),
         .value(inv_r3),
-        .valid(valid_out)
+        .valid(lut_valid)
     );
 
-    // the LUT has 1 cycle latency: delay the other operands to line up with inv_r3
-    reg signed [DATA_WIDTH-1:0] delta_x_d, delta_y_d, mj_d;
-    always @(posedge clk) begin
-        if (valid_in) begin
-            delta_x_d <= delta_x;
-            delta_y_d <= delta_y;
-            mj_d <= mj;
-        end
-    end
-
-    // multiply G * mj in Q11.28, then multiply by inv_r3 and the direction term
-    wire signed [DATA_WIDTH-1:0] g_mj;
+    // The LUT has 1 cycle latency, delay the other operands to line up with inv_r3.
     wire signed [DATA_WIDTH-1:0] dx_term;
     wire signed [DATA_WIDTH-1:0] dy_term;
+
+    reg signed [DATA_WIDTH-1:0] delta_x_d, delta_y_d, g_mj_d, g_mj_d2;
+    reg signed [DATA_WIDTH-1:0] dx_term_d, dy_term_d;
+    reg valid_d;
+
+    always @(posedge clk) begin
+        delta_x_d <= delta_x;
+        delta_y_d <= delta_y;
+        g_mj_d <= g_mj;
+        g_mj_d2 <= g_mj_d;  // second delay (lines up with dx_term_d)
+        dx_term_d <= dx_term;
+        dy_term_d <= dy_term;
+
+        if (!resetn)
+            valid_d <= 1'b0;
+        else
+            valid_d <= lut_valid;
+    end
+
+    assign valid_out = valid_d;
+
     wire signed [DATA_WIDTH-1:0] ax_acc;
     wire signed [DATA_WIDTH-1:0] ay_acc;
-
-    fixed_mult #(
-        .DATA_WIDTH(DATA_WIDTH),
-        .FRAC_BITS(FRAC_BITS),
-        .PRODUCT_WIDTH(DATA_WIDTH)
-    ) u_g_mj (
-        .x(mj_d),
-        .y(G_FP),
-        .mult(g_mj)
-    );
 
     // inv_r3 is scaled by 2^LUT_SHIFT, so shift by LUT_SHIFT to land back in Q11.28
     fixed_mult #(
@@ -123,8 +134,8 @@ module force_pe #(
         .FRAC_BITS(FRAC_BITS),
         .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_ax (
-        .x(g_mj),
-        .y(dx_term),
+        .x(g_mj_d2),
+        .y(dx_term_d),
         .mult(ax_acc)
     );
 
@@ -133,8 +144,8 @@ module force_pe #(
         .FRAC_BITS(FRAC_BITS),
         .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_ay (
-        .x(g_mj),
-        .y(dy_term),
+        .x(g_mj_d2),
+        .y(dy_term_d),
         .mult(ay_acc)
     );
 

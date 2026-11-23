@@ -1,6 +1,5 @@
 // Semi-implicit (symplectic) Euler: velocity first, then position with the NEW
-// velocity. Same cost as explicit Euler but keeps orbits stable.
-// All values in Q11.28 (DATA_WIDTH = 40); ax/ay are the wider accumulator sums.
+// All values in Q11.28 (DATA_WIDTH = 40)
 module euler_integrator #(
     parameter DATA_WIDTH = 40,
     parameter ACC_WIDTH = 48,
