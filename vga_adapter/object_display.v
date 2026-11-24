@@ -150,9 +150,6 @@ module object_display_multi #(
             obj <= 0;
             XC <= 0;
             YC <= 0;
-            cur_x <= 0; 
-            cur_y <= 0; 
-            cur_r <= 0;
             old_x <= 0; 
             old_y <= 0; 
             old_r <= 0;

@@ -1,6 +1,6 @@
 // Force processing unit: compute acceleration due to gravity between object i and j.
 // a = g_mj * (dx, dy) / (r^2 + eps)^(3/2),  g_mj = G * m_j (pre-multiplied)
-// LATENCY = 2 cycles from valid_in to valid_out
+// LATENCY = 4 cycles from valid_in to valid_out
 module force_pe #(
     parameter DATA_WIDTH = 40,
     parameter FRAC_BITS = 28,
@@ -36,13 +36,25 @@ module force_pe #(
     localparam EXP_W = ADDR_WIDTH - MANT_BITS;              // address bits used for the octave
     localparam EXP_MAX = EXP_MIN + (1 << EXP_W) - 1;        // highest octave in the LUT
 
+    // Pipeline
+    //   cycle 0: delta = xj - xi                          -> delta_x_r, delta_y_r
+    //   cycle 1: r2 = dx^2 + dy^2                         -> r2_d
+    //   cycle 2: clamp, leading-one detect, LUT address   -> (the LUT registers the address)
+    //   cycle 3: inv_r3 valid, dx_term = delta * inv_r3   -> dx_term_d
+    //   cycle 4: ax = g_mj * dx_term_d, valid_out
+
+    reg signed [DATA_WIDTH-1:0] delta_x_r, delta_y_r;    // cycle 1
+    reg signed [DATA_WIDTH-1:0] delta_x_r2, delta_y_r2;  // cycle 2
+    reg [2*DATA_WIDTH-1:0] r2_d;                         // cycle 2
+    reg valid_s1, valid_s2;
+
     wire signed [DATA_WIDTH-1:0] delta_x = xj - xi;
     wire signed [DATA_WIDTH-1:0] delta_y = yj - yi;
 
     // raw squared distance: Q22.56
-    wire [2*DATA_WIDTH-1:0] r2 = (delta_x * delta_x) + (delta_y * delta_y);
+    wire [2*DATA_WIDTH-1:0] r2 = (delta_x_r * delta_x_r) + (delta_y_r * delta_y_r);
 
-    wire [R2_PX_W-1:0] r2_px = r2[2*DATA_WIDTH-1:2*FRAC_BITS]; // int part to be used for LUT lookup
+    wire [R2_PX_W-1:0] r2_px = r2_d[2*DATA_WIDTH-1:2*FRAC_BITS]; // int part to be used for LUT lookup
 
     wire [R2_PX_W-1:0] r2_clamped;
     wire signed [DATA_WIDTH-1:0] inv_r3;
@@ -75,7 +87,7 @@ module force_pe #(
         .INIT_FILE(LUT_FILE)
     ) dist_lut (
         .clk(clk),
-        .enable(valid_in),
+        .enable(valid_s2),
         .addr(addr),
         .value(inv_r3),
         .valid(lut_valid)
@@ -85,22 +97,40 @@ module force_pe #(
     wire signed [DATA_WIDTH-1:0] dx_term;
     wire signed [DATA_WIDTH-1:0] dy_term;
 
-    reg signed [DATA_WIDTH-1:0] delta_x_d, delta_y_d, g_mj_d, g_mj_d2;
+    reg signed [DATA_WIDTH-1:0] delta_x_d, delta_y_d;           // cycle 3: lines up with inv_r3
+    reg signed [DATA_WIDTH-1:0] g_mj_d, g_mj_d2, g_mj_d3, g_mj_d4; // cycle 4: lines up with dx_term_d
     reg signed [DATA_WIDTH-1:0] dx_term_d, dy_term_d;
     reg valid_d;
 
     always @(posedge clk) begin
-        delta_x_d <= delta_x;
-        delta_y_d <= delta_y;
+        // cycle 1
+        delta_x_r <= delta_x;
+        delta_y_r <= delta_y;
+        // cycle 2
+        r2_d <= r2;
+        delta_x_r2 <= delta_x_r;
+        delta_y_r2 <= delta_y_r;
+        // cycle 3
+        delta_x_d <= delta_x_r2;
+        delta_y_d <= delta_y_r2;
+        // cycle 4
         g_mj_d <= g_mj;
-        g_mj_d2 <= g_mj_d;  // second delay (lines up with dx_term_d)
+        g_mj_d2 <= g_mj_d;
+        g_mj_d3 <= g_mj_d2;
+        g_mj_d4 <= g_mj_d3;
+        
         dx_term_d <= dx_term;
         dy_term_d <= dy_term;
 
-        if (!resetn)
+        if (!resetn) begin
+            valid_s1 <= 1'b0;
+            valid_s2 <= 1'b0;
             valid_d <= 1'b0;
-        else
+        end else begin
+            valid_s1 <= valid_in;
+            valid_s2 <= valid_s1;
             valid_d <= lut_valid;
+        end
     end
 
     assign valid_out = valid_d;
@@ -134,7 +164,7 @@ module force_pe #(
         .FRAC_BITS(FRAC_BITS),
         .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_ax (
-        .x(g_mj_d2),
+        .x(g_mj_d4),
         .y(dx_term_d),
         .mult(ax_acc)
     );
@@ -144,7 +174,7 @@ module force_pe #(
         .FRAC_BITS(FRAC_BITS),
         .PRODUCT_WIDTH(DATA_WIDTH)
     ) u_ay (
-        .x(g_mj_d2),
+        .x(g_mj_d4),
         .y(dy_term_d),
         .mult(ay_acc)
     );

@@ -267,13 +267,22 @@ set_location_assignment PIN_AJ22 -to VGA_SYNC_N
 
 # Change this to whatever your Verilog top module is called.
 set_global_assignment -name TOP_LEVEL_ENTITY "top"
+
+# display files
 set_global_assignment -name VERILOG_FILE vga_adapter/vga_pll.v
 set_global_assignment -name VERILOG_FILE vga_adapter/vga_adapter.v
 set_global_assignment -name VERILOG_FILE vga_adapter/vga_address_translator.v
 set_global_assignment -name VERILOG_FILE vga_adapter/vga_controller.v
 set_global_assignment -name VERILOG_FILE vga_adapter/object_display.v
-set_global_assignment -name VERILOG_FILE top.v
 
+# physics files
+set_global_assignment -name VERILOG_FILE arithmetics/utils.v
+set_global_assignment -name VERILOG_FILE arithmetics/force_pe.v
+set_global_assignment -name VERILOG_FILE arithmetics/force_accumulator.v
+set_global_assignment -name VERILOG_FILE arithmetics/euler_integrator.v
+set_global_assignment -name VERILOG_FILE arithmetics/nbody_core.v
+
+set_global_assignment -name VERILOG_FILE top.v
 
 #============================================================
 set_global_assignment -name PARTITION_NETLIST_TYPE SOURCE -section_id Top

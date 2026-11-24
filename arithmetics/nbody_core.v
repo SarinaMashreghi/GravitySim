@@ -13,6 +13,7 @@ module nbody_core #(
     gm, // G * mass of each body, Q11.28 (computed in sw)
     vx,
     vy,
+    dt, // time step
     x_next,
     y_next,
     vx_next,
@@ -22,6 +23,7 @@ module nbody_core #(
 );
     input wire clk, resetn, valid_in;
     input wire signed [N*DATA_WIDTH-1:0] x, y, gm, vx, vy;
+    input wire signed [DATA_WIDTH-1:0] dt;
     output reg signed [N*DATA_WIDTH-1:0] x_next, y_next, vx_next, vy_next;
     output reg valid_out;
     wire signed [ACC_WIDTH-1:0] pe_ax, pe_ay;   // force_pe output
@@ -115,6 +117,13 @@ module nbody_core #(
         pe_valid <= resetn && (state == SWEEP);
     end
 
+    // sample dt on step start
+    reg signed [DATA_WIDTH-1:0] dt_q;
+    always @(posedge clk) begin
+        if (state == IDLE)
+            dt_q <= dt;
+    end
+
     // integrator outputs, latched into x_next etc
     wire signed [DATA_WIDTH-1:0] x_int, y_int, vx_int, vy_int; // one body at a time
     
@@ -149,6 +158,7 @@ module nbody_core #(
         .clk(clk),
         .resetn(resetn),
         .enable(grp_done_d),
+        .dt(dt_q),
         .x(x[grp_d*DATA_WIDTH +: DATA_WIDTH]),
         .y(y[grp_d*DATA_WIDTH +: DATA_WIDTH]),
         .vx(vx[grp_d*DATA_WIDTH +: DATA_WIDTH]),

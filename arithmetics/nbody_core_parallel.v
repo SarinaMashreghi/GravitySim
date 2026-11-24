@@ -1,3 +1,5 @@
+// parallel version: one force_pe + accumulator + integrator per body
+
 module nbody_core_parallel #(
     parameter N = 8, // number of bodies
     parameter DATA_WIDTH = 40,
@@ -11,6 +13,7 @@ module nbody_core_parallel #(
     gm, // G * mass of each body, Q11.28 (computed in sw)
     vx,
     vy,
+    dt, // time step
     x_next,
     y_next,
     vx_next,
@@ -20,82 +23,85 @@ module nbody_core_parallel #(
 );
     input wire clk, resetn, valid_in;
     input wire signed [N*DATA_WIDTH-1:0] x, y, gm, vx, vy;
+    input wire signed [DATA_WIDTH-1:0] dt;
     output reg signed [N*DATA_WIDTH-1:0] x_next, y_next, vx_next, vy_next;
     output reg valid_out;
-    wire signed [N*ACC_WIDTH-1:0] ax, ay;
-    wire signed [N*ACC_WIDTH-1:0] ax_sum, ay_sum;
 
-    localparam IW = (N > 1) ? $clog2(N) : 1; // index width, N=1 would give a zero-width counter
-    reg [IW-1:0] counter;
-    reg [2:0] state;
-    localparam IDLE = 3'd0, SWEEP = 3'd1, DRAIN = 3'd2, INTEGRATE = 3'd3, CAPTURE = 3'd4;
+    wire signed [N*ACC_WIDTH-1:0] ax, ay;         // force_pe outputs, one per body
+    wire signed [N*ACC_WIDTH-1:0] ax_sum, ay_sum; // accumulator outputs, one per body
 
-    // per-body status
+    localparam IW = (N > 1) ? $clog2(N) : 1;
+    reg [IW-1:0] counter_j;
+    reg [1:0] state;
+    localparam IDLE = 2'd0, SWEEP = 2'd1, DRAIN = 2'd2;
+
     wire [N-1:0] force_valid, integ_valid;
-    reg [$clog2(N+1)-1:0] recv; // number of force results accumulated
+    reg [$clog2(N+1)-1:0] recv; // number of force results received
 
-    wire clear = (state == IDLE); // accumulators held at 0 in IDLE
-    wire start_integration = (state == INTEGRATE); // enable for the integrators
+    wire first = (recv == 0);
+    wire last  = (recv == N - 1);
+    wire grp_done = force_valid[0] && last; // the last term is added this cycle
+    reg grp_done_d;  // sums are final this cycle: enable the integrators
 
     always @(posedge clk) begin
-        if(!resetn) begin
+        if (!resetn) begin
             state <= IDLE;
             recv <= 0;
+            counter_j <= 0;
+            grp_done_d <= 1'b0;
         end else begin
-            // all PEs run in lockstep, so PE 0's valid stands for all of them
+            grp_done_d <= grp_done;
+
             if (state == IDLE)
                 recv <= 0;
             else if (force_valid[0])
-                recv <= recv + 1;
+                recv <= recv + 1'b1;
 
-            case(state)
+            case (state)
                 IDLE: begin
-                    counter <= 0;
-                    if(valid_in)
+                    counter_j <= 0;
+                    if (valid_in)
                         state <= SWEEP;
                 end
                 SWEEP: begin
-                    if(valid_in) begin
-                        counter <= counter + 1;
-                        if (counter == N-1)
-                            state <= DRAIN;
+                    if (counter_j == N-1) begin
+                        counter_j <= 0;
+                        state <= DRAIN;
                     end else begin
-                        state <= IDLE;
+                        counter_j <= counter_j + 1'b1;
                     end
                 end
                 DRAIN: begin
-                    // this edge adds the N-th term, so the sums are final next cycle
-                    if (force_valid[0] && recv == N-1)
-                        state <= INTEGRATE;
+                    if (integ_valid[0])
+                        state <= IDLE;
                 end
-                INTEGRATE: begin
-                    // integrator outputs are valid next cycle
-                    state <= CAPTURE;
-                end
-                CAPTURE: begin
-                    state <= IDLE; // back to IDLE
-                end
+                default: state <= IDLE;
             endcase
         end
     end
 
-    // select j side once
     reg signed [DATA_WIDTH-1:0] xj, yj, gmj;
     reg pe_valid;
 
     always @(posedge clk) begin
-        xj <= x[counter*DATA_WIDTH +: DATA_WIDTH];
-        yj <= y[counter*DATA_WIDTH +: DATA_WIDTH];
-        gmj <= gm[counter*DATA_WIDTH +: DATA_WIDTH];
+        xj <= x[counter_j*DATA_WIDTH +: DATA_WIDTH];
+        yj <= y[counter_j*DATA_WIDTH +: DATA_WIDTH];
+        gmj <= gm[counter_j*DATA_WIDTH +: DATA_WIDTH];
         pe_valid <= resetn && (state == SWEEP);
     end
 
-    // integrator outputs, latched into x_next etc
+    // sample dt on start
+    reg signed [DATA_WIDTH-1:0] dt_q;
+    always @(posedge clk) begin
+        if (state == IDLE)
+            dt_q <= dt;
+    end
+
     wire signed [N*DATA_WIDTH-1:0] x_int, y_int, vx_int, vy_int;
 
     genvar i;
     generate
-        for(i = 0; i<N; i=i+1) begin: gen_pos_update
+        for (i = 0; i < N; i = i + 1) begin: gen_body
             force_pe #(.DATA_WIDTH(DATA_WIDTH),
                        .ACC_WIDTH(ACC_WIDTH)) u_force_pe (
                 .clk(clk),
@@ -113,7 +119,8 @@ module nbody_core_parallel #(
 
             force_accumulator u_acc(
                 .clk(clk),
-                .resetn(clear),
+                .resetn(resetn),
+                .first(first),
                 .enable(force_valid[i]),
                 .ax_in(ax[i*ACC_WIDTH +: ACC_WIDTH]),
                 .ay_in(ay[i*ACC_WIDTH +: ACC_WIDTH]),
@@ -121,11 +128,11 @@ module nbody_core_parallel #(
                 .ay_sum(ay_sum[i*ACC_WIDTH +: ACC_WIDTH])
             );
 
-            // todo: replace with one integrator
             euler_integrator u_integrator(
                 .clk(clk),
                 .resetn(resetn),
-                .enable(start_integration),
+                .enable(grp_done_d),
+                .dt(dt_q),
                 .x(x[i*DATA_WIDTH +: DATA_WIDTH]),
                 .y(y[i*DATA_WIDTH +: DATA_WIDTH]),
                 .vx(vx[i*DATA_WIDTH +: DATA_WIDTH]),

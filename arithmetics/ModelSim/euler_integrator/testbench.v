@@ -11,6 +11,7 @@ module testbench ( );
     parameter FRAC = 28;
 
     reg CLOCK_50, resetn, enable;
+    wire signed [39:0] dt = 2684355;   // 0.01 in Q11.28
     reg  signed [39:0] x, y, vx, vy;
     reg  signed [47:0] ax, ay;
     wire signed [39:0] x_next, y_next, vx_next, vy_next;
@@ -59,7 +60,7 @@ module testbench ( );
         #1 $display("%0d ns: valid=%b  x'=%f vx'=%f  y'=%f vy'=%f",
                  $time, valid_out, x_next_r, vx_next_r, y_next_r, vy_next_r);
 
-	euler_integrator U1 (.clk(CLOCK_50), .resetn(resetn), .enable(enable),
+	euler_integrator U1 (.clk(CLOCK_50), .resetn(resetn), .enable(enable), .dt(dt),
                          .x(x), .y(y), .vx(vx), .vy(vy), .ax(ax), .ay(ay),
                          .x_next(x_next), .y_next(y_next), .vx_next(vx_next), .vy_next(vy_next),
                          .valid_out(valid_out));
