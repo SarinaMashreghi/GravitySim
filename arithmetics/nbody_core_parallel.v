@@ -1,7 +1,7 @@
 // parallel version: one force_pe + accumulator + integrator per body
 
 module nbody_core_parallel #(
-    parameter N = 8, // number of bodies
+    parameter N = 8, // max number of bodies
     parameter DATA_WIDTH = 40,
     parameter FRAC_BITS = 28,
     parameter ACC_WIDTH = 48
@@ -19,9 +19,11 @@ module nbody_core_parallel #(
     vx_next,
     vy_next,
     valid_in,
-    valid_out
+    valid_out,
+    n_active // number of bodies in use
 );
     input wire clk, resetn, valid_in;
+    input wire [$clog2(N+1)-1:0] n_active;
     input wire signed [N*DATA_WIDTH-1:0] x, y, gm, vx, vy;
     input wire signed [DATA_WIDTH-1:0] dt;
     output reg signed [N*DATA_WIDTH-1:0] x_next, y_next, vx_next, vy_next;
@@ -38,8 +40,12 @@ module nbody_core_parallel #(
     wire [N-1:0] force_valid, integ_valid;
     reg [$clog2(N+1)-1:0] recv; // number of force results received
 
+    // active body count
+    reg [$clog2(N+1)-1:0] n_q;
+    wire [$clog2(N+1)-1:0] n_last = n_q - 1'b1; // index of last active body
+
     wire first = (recv == 0);
-    wire last  = (recv == N - 1);
+    wire last  = (recv == n_last);
     wire grp_done = force_valid[0] && last; // the last term is added this cycle
     reg grp_done_d;  // sums are final this cycle: enable the integrators
 
@@ -64,7 +70,7 @@ module nbody_core_parallel #(
                         state <= SWEEP;
                 end
                 SWEEP: begin
-                    if (counter_j == N-1) begin
+                    if (counter_j == n_last) begin
                         counter_j <= 0;
                         state <= DRAIN;
                     end else begin
@@ -93,8 +99,10 @@ module nbody_core_parallel #(
     // sample dt on start
     reg signed [DATA_WIDTH-1:0] dt_q;
     always @(posedge clk) begin
-        if (state == IDLE)
+        if (state == IDLE) begin
             dt_q <= dt;
+            n_q <= (n_active == 0) ? 1 : n_active;
+        end
     end
 
     wire signed [N*DATA_WIDTH-1:0] x_int, y_int, vx_int, vy_int;
@@ -148,7 +156,8 @@ module nbody_core_parallel #(
         end
     endgenerate
 
-    // capture the next-state values
+    // capture the next-state values (no change for inactive slots)
+    integer k;
     always @(posedge clk) begin
         if (!resetn) begin
             x_next <= 0;
@@ -159,10 +168,12 @@ module nbody_core_parallel #(
         end else begin
             valid_out <= integ_valid[0];
             if (integ_valid[0]) begin
-                x_next <= x_int;
-                y_next <= y_int;
-                vx_next <= vx_int;
-                vy_next <= vy_int;
+                for (k = 0; k < N; k = k + 1) begin
+                    x_next[k*DATA_WIDTH +: DATA_WIDTH]  <= (k < n_q) ? x_int[k*DATA_WIDTH +: DATA_WIDTH]  : x[k*DATA_WIDTH +: DATA_WIDTH];
+                    y_next[k*DATA_WIDTH +: DATA_WIDTH]  <= (k < n_q) ? y_int[k*DATA_WIDTH +: DATA_WIDTH]  : y[k*DATA_WIDTH +: DATA_WIDTH];
+                    vx_next[k*DATA_WIDTH +: DATA_WIDTH] <= (k < n_q) ? vx_int[k*DATA_WIDTH +: DATA_WIDTH] : vx[k*DATA_WIDTH +: DATA_WIDTH];
+                    vy_next[k*DATA_WIDTH +: DATA_WIDTH] <= (k < n_q) ? vy_int[k*DATA_WIDTH +: DATA_WIDTH] : vy[k*DATA_WIDTH +: DATA_WIDTH];
+                end
             end
         end
     end

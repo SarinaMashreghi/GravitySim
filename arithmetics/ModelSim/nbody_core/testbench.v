@@ -5,17 +5,20 @@
 module testbench ( );
 
 	parameter CLOCK_PERIOD = 10;
-    parameter N = 2;
+    parameter N = 4;
+    parameter PAR = 0;   // 0: nbody_core (serial), 1: nbody_core_parallel
     parameter DW = 40;
     parameter FRAC = 28;
     parameter real EPS = 4.0;  // same as sw script
     parameter real DT = 2684355.0 / 2.0**28; // must equal dt below
     parameter real TOL = 3.0; // allowed error percentage
     parameter real ABS_TOL = 1.0e-7;
-    parameter STEPS = 6;
+    parameter STEPS = 9;
     parameter TIMEOUT = 2000;  // cycles to wait for valid_out
 
     reg CLOCK_50, resetn, valid_in;
+    integer na;                       // active bodies, changed between steps
+    wire [$clog2(N+1)-1:0] n_active = na;
     reg  signed [N*DW-1:0] x, y, vx, vy, gm;
     wire signed [DW-1:0] dt = 2684355;              // DT in Q11.28
     wire signed [N*DW-1:0] x_next, y_next, vx_next, vy_next;
@@ -75,9 +78,9 @@ module testbench ( );
         integer i, j;
         real dx, dy, r2, den, axs, ays, vxn, vyn;
         begin
-            for (i = 0; i < N; i = i + 1) begin
+            for (i = 0; i < na; i = i + 1) begin
                 axs = 0.0; ays = 0.0;
-                for (j = 0; j < N; j = j + 1) begin
+                for (j = 0; j < na; j = j + 1) begin
                     dx = getr(x, j) - getr(x, i);
                     dy = getr(y, j) - getr(y, i);
                     r2 = dx * dx + dy * dy;
@@ -150,7 +153,7 @@ module testbench ( );
             end else begin
                 $display("");
                 $display("step %0d: valid_out after %0d cycles", s, cyc);
-                for (k = 0; k < N; k = k + 1) begin
+                for (k = 0; k < na; k = k + 1) begin
                     $display("  body %0d  (change in this step, hardware vs reference)", k);
                     check(getr(vx_next, k) - getr(vx, k), e_dvx[k], "dvx ");
                     check(getr(vy_next, k) - getr(vy, k), e_dvy[k], "dvy ");
@@ -160,7 +163,12 @@ module testbench ( );
                              getr(x_next, k), getr(y_next, k), getr(vx_next, k), getr(vy_next, k));
                 end
                 // load the new state
-                x = x_next; y = y_next; vx = vx_next; vy = vy_next;
+                for (k = 0; k < na; k = k + 1) begin
+                    x[k*DW +: DW]  = x_next[k*DW +: DW];
+                    y[k*DW +: DW]  = y_next[k*DW +: DW];
+                    vx[k*DW +: DW] = vx_next[k*DW +: DW];
+                    vy[k*DW +: DW] = vy_next[k*DW +: DW];
+                end
             end
         end
     endtask
@@ -178,8 +186,21 @@ module testbench ( );
         // body k:      x      y      vx     vy     G*m
         setbody(0,   100.0, 100.0, -0.05,  0.00,  80.0);
         setbody(1,   130.0, 140.0,  0.00,  0.10,  40.0);
-        for (s = 0; s < STEPS && !timed_out; s = s + 1)
+        // unused slots: huge garbage mass close to the others, must be ignored
+        setbody(2,   105.0, 102.0,  0.30,  0.30, 900.0);
+        setbody(3,   120.0, 120.0, -0.30,  0.30, 900.0);
+        na = 2;
+        for (s = 0; s < STEPS && !timed_out; s = s + 1) begin
+            if (s == 3) begin   // "spawn" body 2
+                na = 3;
+                setbody(2, 70.0, 150.0, 0.0, 0.0, 30.0);
+            end
+            if (s == 6) begin   // "spawn" body 3
+                na = 4;
+                setbody(3, 160.0, 90.0, 0.0, 0.0, 20.0);
+            end
             run_step(s);
+        end
 
         $display("");
         $display("%0d checks, largest relative error %0.3f %% (tolerance %0.1f %% + %0.1e abs)", checks, max_pct, TOL, ABS_TOL);
@@ -188,12 +209,18 @@ module testbench ( );
         $stop;
     end
 
-	nbody_core #(.N(N)) U1 (
-        .clk(CLOCK_50), .resetn(resetn),
-        .x(x),
-        .y(y),
-        .gm(gm), .vx(vx), .vy(vy), .dt(dt),
-        .x_next(x_next), .y_next(y_next), .vx_next(vx_next), .vy_next(vy_next),
-        .valid_in(valid_in), .valid_out(valid_out));
+    generate if (PAR == 0) begin : g_serial
+        nbody_core #(.N(N)) U1 (
+            .clk(CLOCK_50), .resetn(resetn),
+            .x(x), .y(y), .gm(gm), .vx(vx), .vy(vy), .dt(dt),
+            .x_next(x_next), .y_next(y_next), .vx_next(vx_next), .vy_next(vy_next),
+            .valid_in(valid_in), .valid_out(valid_out), .n_active(n_active));
+    end else begin : g_par
+        nbody_core_parallel #(.N(N)) U1 (
+            .clk(CLOCK_50), .resetn(resetn),
+            .x(x), .y(y), .gm(gm), .vx(vx), .vy(vy), .dt(dt),
+            .x_next(x_next), .y_next(y_next), .vx_next(vx_next), .vy_next(vy_next),
+            .valid_in(valid_in), .valid_out(valid_out), .n_active(n_active));
+    end endgenerate
 
 endmodule

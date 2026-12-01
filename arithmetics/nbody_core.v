@@ -1,7 +1,7 @@
 // time-multiplexed version with one PE to avoid high resource usage
 // use only one PE, one accumulator and one integrator
 module nbody_core #(
-    parameter N = 8, // number of bodies
+    parameter N = 8, // max number of bodies
     parameter DATA_WIDTH = 40,
     parameter FRAC_BITS = 28,
     parameter ACC_WIDTH = 48
@@ -19,9 +19,11 @@ module nbody_core #(
     vx_next,
     vy_next,
     valid_in,
-    valid_out
+    valid_out,
+    n_active // number of bodies in use
 );
     input wire clk, resetn, valid_in;
+    input wire [$clog2(N+1)-1:0] n_active;
     input wire signed [N*DATA_WIDTH-1:0] x, y, gm, vx, vy;
     input wire signed [DATA_WIDTH-1:0] dt;
     output reg signed [N*DATA_WIDTH-1:0] x_next, y_next, vx_next, vy_next;
@@ -37,8 +39,12 @@ module nbody_core #(
     wire pe_valid_out, integ_valid_out;
     reg [$clog2(N+1)-1:0] recv_j; // position of the current force result inside its group (0..N-1)
 
+    // active body count
+    reg [$clog2(N+1)-1:0] n_q;
+    wire [$clog2(N+1)-1:0] n_last = n_q - 1'b1; // index of last active body
+
     wire first =  (recv_j == 0);
-    wire last =  (recv_j == N - 1);
+    wire last =  (recv_j == n_last);
 
     // new tracking index for results
     reg [IW-1:0] grp;    // index for integrator
@@ -50,7 +56,7 @@ module nbody_core #(
         if (!resetn || state == IDLE)
             grp <= 0;
         else if (grp_done)
-            grp <= (grp == N-1) ? 0 : grp + 1'b1;
+            grp <= (grp == n_last) ? 0 : grp + 1'b1;
 
         grp_d <= grp; // delay one cycle
         grp_d2 <= grp_d;
@@ -77,10 +83,10 @@ module nbody_core #(
                         state <= SWEEP;
                 end
                 SWEEP: begin
-                    if (counter_j != N-1)
+                    if (counter_j != n_last)
                         counter_j <= counter_j + 1;
                     else begin
-                        if(counter_i != N-1) begin
+                        if(counter_i != n_last) begin
                             counter_i <= counter_i + 1;
                             counter_j <= 0;
                         end else begin
@@ -91,7 +97,7 @@ module nbody_core #(
                 end
                 DRAIN: begin
                     // this edge adds the N-th term, so the sums are final next cycle
-                    if (integ_valid_out && grp_d2 == N-1)
+                    if (integ_valid_out && grp_d2 == n_last)
                         state <= IDLE;
                 end
             endcase
@@ -120,8 +126,10 @@ module nbody_core #(
     // sample dt on step start
     reg signed [DATA_WIDTH-1:0] dt_q;
     always @(posedge clk) begin
-        if (state == IDLE)
+        if (state == IDLE) begin
             dt_q <= dt;
+            n_q <= (n_active == 0) ? 1 : n_active;
+        end
     end
 
     // integrator outputs, latched into x_next etc
@@ -182,7 +190,7 @@ module nbody_core #(
             valid_out <= 1'b0;
         end else begin
             // one body per integrator result
-            valid_out <= integ_valid_out && (grp_d2 == N-1);
+            valid_out <= integ_valid_out && (grp_d2 == n_last);
             if (integ_valid_out) begin
                 x_next[grp_d2*DATA_WIDTH +: DATA_WIDTH] <= x_int;
                 y_next[grp_d2*DATA_WIDTH +: DATA_WIDTH] <= y_int;

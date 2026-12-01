@@ -1,0 +1,10 @@
+2  // cfg 0 (binary orbit): 2 bodies
+3  // cfg 1 (orbit, 2 planets): 3 bodies
+5  // cfg 2 (orbit, 4 planets): 5 bodies
+8  // cfg 3 (orbit, 7 planets): 8 bodies
+c  // cfg 4 (orbit, 11 planets): 12 bodies
+10  // cfg 5 (orbit, 15 planets): 16 bodies
+4  // cfg 6 (random, 4 bodies): 4 bodies
+8  // cfg 7 (random, 8 bodies): 8 bodies
+c  // cfg 8 (random, 12 bodies): 12 bodies
+10  // cfg 9 (random, 16 bodies): 16 bodies
